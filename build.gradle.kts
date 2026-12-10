@@ -6,6 +6,7 @@ val paperApiVersion = providers.gradleProperty("paperApiVersion").orElse("1.21.1
 val compileJavaVersion = providers.gradleProperty("compileJavaVersion").map(String::toInt).orElse(21)
 val bytecodeJavaVersion = providers.gradleProperty("bytecodeJavaVersion").map(String::toInt).orElse(21)
 dependencies {
+    compileOnly("net.dv8tion:JDA:5.3.2")
     compileOnly("io.papermc.paper:paper-api:${paperApiVersion.get()}")
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

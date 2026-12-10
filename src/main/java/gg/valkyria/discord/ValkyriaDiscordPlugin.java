@@ -33,6 +33,9 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
     private final AtomicBoolean statusBusy=new AtomicBoolean();
     private String guild,server;
     private String lastMaintenance;
+    private final Set<String> auditSeen=new LinkedHashSet<>();
+    private boolean auditStarted;
+    private String leaderboardWeek="";
     private volatile String statusMessage="";
     private final Map<String,String> routes=new HashMap<>();
     private final Map<String,Boolean> flags=new HashMap<>();
@@ -49,6 +52,9 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
         Bukkit.getServicesManager().register(DiscordApi.class,this,this,ServicePriority.Normal);
         Bukkit.getPluginManager().registerEvents(this,this);
         bindEvents();
+        leaderboardWeek=getConfig().getString("leaderboard.last-week","");
+        Bukkit.getScheduler().runTaskTimer(this,this::auditTick,100L,200L);
+        Bukkit.getScheduler().runTaskTimer(this,this::leaderboardTick,200L,1200L);
         if(getConfig().getBoolean("network.gateway-enabled",true)){
             String token=System.getenv(getConfig().getString("network.token-environment","VALKYRIA_DISCORD_TOKEN"));
             if(token==null||token.isBlank()||guild.isBlank())getLogger().warning("Set token environment variable and guild ID before connecting.");
@@ -57,7 +63,12 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
                 if(stopping.get()){connection.shutdownNow();return;}jda=connection;
                 connection.awaitReady();if(stopping.get())return;
                 Guild target=connection.getGuildById(guild);
-                if(target!=null)target.upsertCommand(Commands.slash("link","Link your Minecraft account").addOption(OptionType.STRING,"code","Your private Minecraft verification code",true)).queue();
+                if(target!=null){
+                    target.upsertCommand(Commands.slash("link","Link your Minecraft account").addOption(OptionType.STRING,"code","Your private Minecraft verification code",true)).queue();
+                    target.upsertCommand(Commands.slash("history","Staff: player moderation history").addOption(OptionType.STRING,"player","Minecraft UUID",true)).queue();
+                    target.upsertCommand(Commands.slash("case","Staff: inspect a moderation case").addOption(OptionType.STRING,"id","Case ID",true)).queue();
+                    target.upsertCommand(Commands.slash("notifications","Toggle a notification role").addOption(OptionType.STRING,"type","Notification type",true)).queue();
+                }
                 else getLogger().warning("Configured Discord guild not found.");
             }catch(Exception ex){getLogger().warning("Discord connection failed: "+ex.getClass().getSimpleName());}});
         }
@@ -89,7 +100,9 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
     }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
     public void chat(AsyncChatEvent e){
-        if(!enabled("chat"))return;
+        if(!enabled("chat")||!getConfig().getBoolean("chat.allow-paper-fallback",false))return;
+        // Fail closed when a channel-aware chat implementation is present.
+        if(Bukkit.getPluginManager().getPlugin("ValkyriaChats")!=null||Bukkit.getPluginManager().getPlugin("MiraChats")!=null||Bukkit.getPluginManager().getPlugin("ValkyriaFactions")!=null||Bukkit.getPluginManager().getPlugin("MiraFactions")!=null)return;
         String msg=PlainTextComponentSerializer.plainText().serialize(e.message());
         send("chat",e.getPlayer().getName()+": "+msg);
     }
@@ -120,7 +133,10 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
     }
     private final class Gateway extends ListenerAdapter {
         @Override public void onSlashCommandInteraction(SlashCommandInteractionEvent e){
-            if(!e.getName().equals("link")||e.getGuild()==null||!e.getGuild().getId().equals(guild)||!enabled("linking"))return;
+            if(e.getGuild()==null||!e.getGuild().getId().equals(guild))return;
+            if(e.getName().equals("history")||e.getName().equals("case")){moderationLookup(e);return;}
+            if(e.getName().equals("notifications")){notification(e);return;}
+            if(!e.getName().equals("link")||!enabled("linking"))return;
             String user=e.getUser().getId();long now=System.currentTimeMillis();Long previous=attempts.put(user,now);
             attempts.entrySet().removeIf(x->now-x.getValue()>60000);
             if(previous!=null&&now-previous<5000){e.reply("Try again in a few seconds.").setEphemeral(true).queue();return;}
@@ -150,7 +166,7 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
         try{Class<?> api=pluginClass("ValkyriaPunishments","gg.mira.punishments.MiraPunishmentsPlugin$PunishmentApi");Object svc=Bukkit.getServicesManager().load(api);return svc==null||Boolean.TRUE.equals(api.getMethod("isMuted",UUID.class).invoke(svc,id))||Boolean.TRUE.equals(api.getMethod("isBanned",UUID.class).invoke(svc,id));}catch(Exception ex){return true;}
     }
     private Class<?> pluginClass(String name,String type)throws Exception{
-        Plugin p=Bukkit.getPluginManager().getPlugin(name);if(p==null)throw new ClassNotFoundException(name);
+        Plugin p=Bukkit.getPluginManager().getPlugin(name);if(p==null&&name.startsWith("Valkyria"))p=Bukkit.getPluginManager().getPlugin("Mira"+name.substring(8));if(p==null)throw new ClassNotFoundException(name);
         return Class.forName(type,true,p.getClass().getClassLoader());
     }
     private Map<String,String> rankRoles(){
@@ -178,7 +194,7 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
     }
     private void statusTick(){
         try{
-            Class<?> api=pluginClass("ValkyriaCore","com.mira.core.api.MaintenanceService");Object svc=Bukkit.getServicesManager().load(api);
+            Class<?> api=pluginClass("ValkyriaCore","com.mira.core.api.MaintenanceService");Object svc=coreService("maintenance");
             if(svc!=null){boolean active=(boolean)api.getMethod("enabled").invoke(svc);String state=Boolean.toString(active);
                 if(lastMaintenance!=null&&!lastMaintenance.equals(state))publish("maintenance",active?"Maintenance enabled":"Maintenance ended",Map.of("Server",server));
                 lastMaintenance=state;}
@@ -188,6 +204,90 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
         String text=server+" | Players: "+Bukkit.getOnlinePlayers().size()+"/"+Bukkit.getMaxPlayers()+" | "+("true".equals(lastMaintenance)?"Maintenance":"Online");
         if(statusMessage.isBlank())c.sendMessage(text).setAllowedMentions(Collections.emptyList()).queue(m->{statusMessage=m.getId();main(()->{getConfig().set("status.message-id",statusMessage);saveConfig();});statusBusy.set(false);},err->statusBusy.set(false));
         else c.editMessageById(statusMessage,text).setAllowedMentions(Collections.emptyList()).queue(m->statusBusy.set(false),err->statusBusy.set(false));
+    }
+    private Object coreService(String name)throws Exception{
+        Class<?> provider=pluginClass("ValkyriaCore","com.mira.core.api.MiraCoreProvider");
+        Object core=provider.getMethod("require").invoke(null);
+        Class<?> api=pluginClass("ValkyriaCore","com.mira.core.api.MiraCore");
+        return api.getMethod(name).invoke(core);
+    }
+    private void auditTick(){
+        if(!enabled("staff-audit"))return;
+        try{
+            Object svc=coreService("audit");Class<?> api=pluginClass("ValkyriaCore","com.mira.core.api.AuditService");
+            List<?> entries=(List<?>)api.getMethod("recent",int.class).invoke(svc,100);
+            List<?> ordered=new ArrayList<>(entries);Collections.reverse(ordered);
+            for(Object entry:ordered){
+                String key=entry.toString();if(!auditSeen.add(key))continue;
+                if(auditStarted&&channel("staff-audit")!=null){
+                    Map<String,String> fields=new LinkedHashMap<>();
+                    for(String f:List.of("time","source","action","actorName","target"))fields.put(f,String.valueOf(entry.getClass().getMethod(f).invoke(entry)));
+                    publish("staff-audit","Staff audit",fields);
+                }
+            }
+            auditStarted=true;
+            while(auditSeen.size()>1000)auditSeen.remove(auditSeen.iterator().next());
+        }catch(Exception ex){getLogger().fine("Audit integration unavailable");}
+    }
+    private void leaderboardTick(){
+        if(!enabled("leaderboard")||channel("leaderboard")==null)return;
+        try{
+            var zone=java.time.ZoneId.of(getConfig().getString("leaderboard.timezone","Australia/Brisbane"));
+            var now=java.time.ZonedDateTime.now(zone);
+            var week=now.toLocalDate().with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)).toString();
+            if(week.equals(leaderboardWeek)||now.getDayOfWeek().getValue()<getConfig().getInt("leaderboard.day",7)||now.getHour()<getConfig().getInt("leaderboard.hour",18))return;
+            Plugin f=Bukkit.getPluginManager().getPlugin("ValkyriaFactions");if(f==null)f=Bukkit.getPluginManager().getPlugin("MiraFactions");if(f==null)return;
+            Object fs=f.getClass().getMethod("factions").invoke(f), land=f.getClass().getMethod("landValue").invoke(f);
+            Collection<?> all=(Collection<?>)fs.getClass().getMethod("all").invoke(fs);
+            record Entry(String id,String name,double value){}
+            List<Entry> rows=new ArrayList<>();
+            for(Object faction:all){
+                String id=String.valueOf(faction.getClass().getMethod("id").invoke(faction));
+                String name=String.valueOf(faction.getClass().getMethod("name").invoke(faction));
+                double value=((Number)land.getClass().getMethod("value",faction.getClass()).invoke(land,faction)).doubleValue();
+                if(Double.isFinite(value))rows.add(new Entry(id,name,value));
+            }
+            rows.sort(Comparator.comparingDouble(Entry::value).reversed().thenComparing(Entry::id));
+            Map<String,String> fields=new LinkedHashMap<>();int i=0;
+            for(Entry row:rows.subList(0,Math.min(10,rows.size()))){
+                int rank=++i,old=getConfig().getInt("leaderboard.previous."+row.id(),0);
+                String change=old==0?"NEW":old==rank?"—":old>rank?"▲ "+(old-rank):"▼ "+(rank-old);
+                fields.put("#"+rank+" "+row.name(),String.format(Locale.US,"$%,.0f · %s",row.value(),change));
+            }
+            if(fields.isEmpty())fields.put("Standings","No factions.");
+            publish("leaderboard","Weekly F Top — "+week,fields);
+            getConfig().set("leaderboard.previous",null);i=0;for(Entry row:rows)getConfig().set("leaderboard.previous."+row.id(),++i);
+            leaderboardWeek=week;getConfig().set("leaderboard.last-week",week);saveConfig();
+        }catch(Exception ex){getLogger().warning("F Top snapshot unavailable: "+ex.getClass().getSimpleName());}
+    }
+    private void moderationLookup(SlashCommandInteractionEvent e){
+        String channelId=routes.getOrDefault("punishments","");
+        List<String> allowed=getConfig().getStringList("moderation.staff-role-ids");
+        if(!enabled("punishments")||!e.getChannel().getId().equals(channelId)||e.getMember()==null||e.getMember().getRoles().stream().noneMatch(role->allowed.contains(role.getId()))){e.reply("Not authorised.").setEphemeral(true).queue();return;}
+        String input=e.getOption(e.getName().equals("case")?"id":"player").getAsString();
+        e.deferReply(true).queue(hook->main(()->{
+            try{
+                Class<?> api=pluginClass("ValkyriaPunishments","gg.mira.punishments.MiraPunishmentsPlugin$PunishmentApi");
+                Object svc=Bukkit.getServicesManager().load(api);if(svc==null)throw new IllegalStateException();
+                List<?> cases=e.getName().equals("case")?((Optional<?>)api.getMethod("caseById",String.class).invoke(svc,input)).stream().toList():(List<?>)api.getMethod("history",UUID.class).invoke(svc,UUID.fromString(input));
+                StringBuilder out=new StringBuilder();
+                for(Object item:cases.subList(0,Math.min(8,cases.size()))){
+                    for(String field:List.of("id","playerName","type","staff","reason","createdAt","expiresAt","revoked"))out.append(field).append(": ").append(item.getClass().getMethod(field).invoke(item)).append(" | ");
+                    out.append("\n");
+                }
+                hook.editOriginal(trim(clean(out.length()==0?"No matching cases.":out.toString()),1900)).setAllowedMentions(Collections.emptyList()).queue();
+            }catch(Exception ex){hook.editOriginal("Lookup unavailable. History requires a Minecraft UUID.").queue();}
+        }));
+    }
+    private void notification(SlashCommandInteractionEvent e){
+        if(e.getMember()==null||!enabled("notifications")){e.reply("Notifications unavailable.").setEphemeral(true).queue();return;}
+        String type=e.getOption("type").getAsString().toLowerCase(Locale.ROOT);
+        if(!Set.of("announcements","events","giveaways","seasons").contains(type)){e.reply("Choose announcements, events, giveaways or seasons.").setEphemeral(true).queue();return;}
+        String id=getConfig().getString("roles.notifications."+type,"");
+        Role role=id.isBlank()?null:e.getGuild().getRoleById(id);
+        if(role==null||role.isManaged()||!e.getGuild().getSelfMember().canInteract(role)||role.hasPermission(net.dv8tion.jda.api.Permission.ADMINISTRATOR,net.dv8tion.jda.api.Permission.MANAGE_ROLES)){e.reply("Role unavailable.").setEphemeral(true).queue();return;}
+        boolean remove=e.getMember().getRoles().contains(role);
+        e.deferReply(true).queue(hook->(remove?e.getGuild().removeRoleFromMember(e.getMember(),role):e.getGuild().addRoleToMember(e.getMember(),role)).queue(v->hook.editOriginal(remove?"Notifications disabled.":"Notifications enabled.").queue(),err->hook.editOriginal("Role update failed.").queue()));
     }
     private void bindEvents(){
         bind("ValkyriaPunishments","gg.mira.punishments.api.event.PunishmentIssuedEvent","punishments","Punishment issued","punishment",List.of("id","playerName","type","staff","reason","expiresAt"));

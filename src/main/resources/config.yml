@@ -18,6 +18,7 @@ features:
   staff-audit: false
   leaderboard: false
   tickets: false
+  notifications: false
   store-logs: false
   twilight-traveler: false
 channels:
@@ -40,6 +41,11 @@ servers:
       twilight-traveler: ""
 roles:
   verified: ""
+  notifications:
+    announcements: ""
+    events: ""
+    giveaways: ""
+    seasons: ""
   ranks:
     hestia: ""
     hermes: ""
@@ -56,3 +62,12 @@ linking:
 status:
   interval-seconds: 60
   message-id: ""
+
+chat:
+  allow-paper-fallback: false
+moderation:
+  staff-role-ids: []
+leaderboard:
+  timezone: Australia/Brisbane
+  day: 7
+  hour: 18

@@ -20,3 +20,6 @@ Shared database/transport, non-gateway node delivery, weekly F Top snapshots, ti
 
 ## Security
 Keep staff channels private, bot below staff roles, use a dedicated token environment variable. No token in source or config. Use only trusted role/channel IDs. Test all permissions and linking before public launch.
+
+## Integration expansion
+Staff-only `/history` (Minecraft UUID) and `/case` require an allowlisted Discord role and the configured punishment channel. `/notifications` toggles configured notification roles. Staff audit polling starts at the current recent history, not a historical backfill. Weekly F Top uses cached faction land value; default Sunday 18:00 Brisbane, stores previous ranks. Enable the features individually. Raw Paper chat fallback is disabled and refuses to operate when faction/chat plugins are installed; explicit public chat producer still required. Audit delivery is best-effort, not a durable queue. Store notifications, tickets and distributed transport remain outstanding.

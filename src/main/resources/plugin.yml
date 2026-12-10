@@ -5,7 +5,7 @@ api-version: '1.21'
 author: FiveSOCE
 description: Network-wide Discord bridge and account linking.
 depend: [MiraCore]
-softdepend: [LuckPerms, MiraPunishments, MiraReports, MiraOutposts, MiraSeasons, ValkyriaChats, MiraChats, MiraFactions]
+softdepend: [ValkyriaStaff, EssentialsChat, LuckPerms, MiraPunishments, MiraReports, MiraOutposts, MiraSeasons, ValkyriaChats, MiraChats, MiraFactions]
 libraries:
   - net.dv8tion:JDA:5.3.2
   - org.xerial:sqlite-jdbc:3.49.1.0

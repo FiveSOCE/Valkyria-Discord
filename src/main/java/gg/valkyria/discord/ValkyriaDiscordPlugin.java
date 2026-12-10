@@ -37,6 +37,9 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
     private boolean auditStarted;
     private String leaderboardWeek="";
     private volatile String statusMessage="";
+    private volatile String statusText="Starting";
+    private volatile boolean readyForStatus;
+    private final Map<String,Long> chatTimes=new ConcurrentHashMap<>();
     private final Map<String,String> routes=new HashMap<>();
     private final Map<String,Boolean> flags=new HashMap<>();
     @Override public void onEnable(){
@@ -62,7 +65,7 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
             else worker.execute(()->{try{
                 JDA connection=JDABuilder.createDefault(token).enableIntents(GatewayIntent.MESSAGE_CONTENT,GatewayIntent.GUILD_MEMBERS).addEventListeners(new Gateway()).build();
                 if(stopping.get()){connection.shutdownNow();return;}jda=connection;
-                connection.awaitReady();if(stopping.get())return;
+                connection.awaitReady();if(stopping.get())return;readyForStatus=true;main(this::statusTick);
                 Guild target=connection.getGuildById(guild);
                 if(target!=null){
                     target.upsertCommand(Commands.slash("link","Link your Minecraft account").addOption(OptionType.STRING,"code","Your private Minecraft verification code",true)).queue();
@@ -79,7 +82,13 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
         Bukkit.getScheduler().runTaskTimer(this,()->Bukkit.getOnlinePlayers().forEach(this::sync),200L,1200L);
     }
     @Override public void onDisable(){
-        stopping.set(true);JDA conn=jda;if(conn!=null)conn.shutdownNow();
+        stopping.set(true);JDA conn=jda;
+        if(conn!=null){
+            try{TextChannel ch=channel("server-status");if(enabled("server-status")&&ch!=null&&!statusMessage.isBlank()){
+                ch.editMessageById(statusMessage,statusLine("Offline",0,Bukkit.getMaxPlayers())).setAllowedMentions(Collections.emptyList()).submit().get(3,TimeUnit.SECONDS);
+            }}catch(Exception ex){getLogger().warning("Could not publish shutdown status; last update timestamp remains visible.");}
+            conn.shutdownNow();
+        }
         Bukkit.getServicesManager().unregisterAll(this);worker.shutdownNow();
         if(store!=null)try{store.close();}catch(Exception ignored){}
     }
@@ -103,11 +112,43 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
     }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
     public void chat(AsyncChatEvent e){
-        if(!enabled("chat")||!getConfig().getBoolean("chat.allow-paper-fallback",false))return;
-        // Fail closed when a channel-aware chat implementation is present.
-        if(Bukkit.getPluginManager().getPlugin("ValkyriaChats")!=null||Bukkit.getPluginManager().getPlugin("MiraChats")!=null||Bukkit.getPluginManager().getPlugin("ValkyriaFactions")!=null||Bukkit.getPluginManager().getPlugin("MiraFactions")!=null)return;
-        String msg=PlainTextComponentSerializer.plainText().serialize(e.message());
-        send("chat",e.getPlayer().getName()+": "+msg);
+        if(!enabled("chat"))return;
+        // Essentials public chat is handled by the explicit channel-aware adapter, never twice.
+        if(Bukkit.getPluginManager().isPluginEnabled("EssentialsChat"))return;
+        if(!getConfig().getBoolean("chat.paper-public-enabled",true))return;
+        UUID id=e.getPlayer().getUniqueId();
+        String message=PlainTextComponentSerializer.plainText().serialize(e.originalMessage());
+        String name=e.getPlayer().getName();
+        Set<UUID> recipients=new HashSet<>();
+        for(var audience:e.viewers())if(audience instanceof Player viewer)recipients.add(viewer.getUniqueId());
+        main(()->{
+            Player player=Bukkit.getPlayer(id);if(player==null||!publicMode(player))return;
+            // A restricted recipient set must never be forwarded to a public Discord channel.
+            for(Player online:Bukkit.getOnlinePlayers())if(!recipients.contains(online.getUniqueId()))return;
+            publicChat(id,name,message);
+        });
+    }
+    private boolean publicMode(Player player){
+        try{
+            Plugin factions=Bukkit.getPluginManager().getPlugin("ValkyriaFactions");
+            if(factions!=null&&factions.isEnabled()){
+                Object svc=factions.getClass().getMethod("factions").invoke(factions);
+                if(!"PUBLIC".equals(String.valueOf(svc.getClass().getMethod("chatMode",UUID.class).invoke(svc,player.getUniqueId()))))return false;
+            }
+            Plugin chats=Bukkit.getPluginManager().getPlugin("ValkyriaChats");
+            if(chats!=null&&chats.isEnabled()){
+                Object mode=chats.getClass().getMethod("getChannelMode",Player.class).invoke(chats,player);
+                if("LOCAL".equals(String.valueOf(mode)))return false;
+            }
+            return !muted(player.getUniqueId())&&!vanished(player.getUniqueId());
+        }catch(Exception ex){return false;}
+    }
+    private boolean vanished(UUID id){
+        Plugin staff=Bukkit.getPluginManager().getPlugin("ValkyriaStaff");
+        if(staff==null||!staff.isEnabled())return false;
+        try{Class<?> api=Class.forName("gg.mira.staff.MiraStaffPlugin$StaffApi",true,staff.getClass().getClassLoader());
+            Object svc=Bukkit.getServicesManager().load(api);return svc==null||Boolean.TRUE.equals(api.getMethod("isVanished",UUID.class).invoke(svc,id));
+        }catch(Exception ex){return true;}
     }
     @EventHandler public void join(PlayerJoinEvent e){sync(e.getPlayer());}
     @Override public boolean onCommand(CommandSender sender,Command command,String label,String[] args){
@@ -168,11 +209,12 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
         @Override public void onMessageReceived(MessageReceivedEvent e){
             if(!enabled("chat")||!e.isFromGuild()||!e.getGuild().getId().equals(guild)||e.getAuthor().isBot()||e.isWebhookMessage()||!e.getChannel().getId().equals(routes.get("chat")))return;
             String id=e.getAuthor().getId(),name=e.getAuthor().getName(),message=trim(e.getMessage().getContentDisplay(),500);
-            if(message.isBlank())return;
+            if(message.isBlank()||message.startsWith("/")||message.startsWith("!"))return;
+            long now=System.currentTimeMillis();Long previous=chatTimes.put(id,now);chatTimes.entrySet().removeIf(x->now-x.getValue()>60000);if(previous!=null&&now-previous<1000)return;
             async(()->{try{UUID mc=store.minecraft(id);
                 main(()->{if(mc==null&&getConfig().getBoolean("linking.require-linked-chat",true))return;
                     if(mc!=null&&muted(mc))return;
-                    Bukkit.broadcast(Component.text("[Discord] "+name+" » "+message));});
+                    Bukkit.broadcast(Component.text("[Discord] "+name+" » "+message.replaceAll("[\\\\p{Cntrl}§]"," ")));});
             }catch(Exception ignored){}});
         }
     }
@@ -207,18 +249,35 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
             if(!add.isEmpty()||!remove.isEmpty())g.modifyMemberRoles(member,add,remove).queue(null,err->getLogger().warning("Role sync failed"));
         },err->{});
     }
+    private String statusLine(String state,int players,int max){
+        String display=getConfig().getString("servers."+server+".display-name",server);
+        String mark=switch(state){case "Online"->"🟢";case "Maintenance"->"🟠";case "Offline"->"🔴";default->"⚪";};
+        return "**"+clean(display)+" — Server status**\n"+mark+" **"+state+"**\nPlayers: "+players+"/"+max+"\nLast updated: <t:"+(System.currentTimeMillis()/1000)+":R>\nIf updates stop, the server or Discord connection may be unavailable.";
+    }
     private void statusTick(){
+        if(stopping.get())return;
+        String state="Online";
         try{
             Class<?> api=pluginClass("ValkyriaCore","com.mira.core.api.MaintenanceService");Object svc=coreService("maintenance");
-            if(svc!=null){boolean active=(boolean)api.getMethod("enabled").invoke(svc);String state=Boolean.toString(active);
-                if(lastMaintenance!=null&&!lastMaintenance.equals(state))publish("maintenance",active?"Maintenance enabled":"Maintenance ended",Map.of("Server",server));
-                lastMaintenance=state;}
-        }catch(Exception ignored){}
-        if(!enabled("server-status")||!statusBusy.compareAndSet(false,true))return;
-        TextChannel c=channel("server-status");if(c==null){statusBusy.set(false);return;}
-        String text=server+" | Players: "+Bukkit.getOnlinePlayers().size()+"/"+Bukkit.getMaxPlayers()+" | "+("true".equals(lastMaintenance)?"Maintenance":"Online");
-        if(statusMessage.isBlank())c.sendMessage(text).setAllowedMentions(Collections.emptyList()).queue(m->{statusMessage=m.getId();main(()->{getConfig().set("status.message-id",statusMessage);saveConfig();});statusBusy.set(false);},err->statusBusy.set(false));
-        else c.editMessageById(statusMessage,text).setAllowedMentions(Collections.emptyList()).queue(m->statusBusy.set(false),err->statusBusy.set(false));
+            if(svc==null)throw new IllegalStateException();
+            boolean active=(boolean)api.getMethod("enabled").invoke(svc);String next=Boolean.toString(active);
+            if(lastMaintenance!=null&&!lastMaintenance.equals(next))publish("maintenance",active?"Maintenance enabled":"Maintenance ended",Map.of("Server",server));
+            lastMaintenance=next;state=active?"Maintenance":"Online";
+        }catch(Exception ignored){state="Unknown";}
+        int count=0;for(Player player:Bukkit.getOnlinePlayers())if(!vanished(player.getUniqueId()))count++;
+        statusText=statusLine(state,count,Bukkit.getMaxPlayers());
+        if(!enabled("server-status")||!readyForStatus||!statusBusy.compareAndSet(false,true))return;
+        TextChannel ch=channel("server-status");if(ch==null){statusBusy.set(false);return;}
+        if(statusMessage.isBlank())createStatus(ch);
+        else ch.editMessageById(statusMessage,statusText).setAllowedMentions(Collections.emptyList()).queue(m->statusBusy.set(false),err->{
+            if(err instanceof net.dv8tion.jda.api.exceptions.ErrorResponseException ex&&ex.getErrorResponse()==net.dv8tion.jda.api.requests.ErrorResponse.UNKNOWN_MESSAGE)createStatus(ch);
+            else{statusBusy.set(false);getLogger().warning("Server status update failed");}
+        });
+        JDA conn=jda;if(conn!=null)conn.getPresence().setActivity(net.dv8tion.jda.api.entities.Activity.playing(server+" | "+count+" online"));
+    }
+    private void createStatus(TextChannel ch){
+        if(stopping.get()){statusBusy.set(false);return;}
+        ch.sendMessage(statusText).setAllowedMentions(Collections.emptyList()).queue(m->{statusMessage=m.getId();main(()->{getConfig().set("status.message-id",statusMessage);saveConfig();});statusBusy.set(false);},err->{statusBusy.set(false);getLogger().warning("Server status creation failed");});
     }
     private Object coreService(String name)throws Exception{
         Class<?> provider=pluginClass("ValkyriaCore","com.mira.core.api.MiraCoreProvider");
@@ -356,7 +415,7 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
     }
     @Override public void publicChat(UUID player,String name,String message){
         if(!enabled("chat")||player==null||name==null||message==null||message.isBlank())return;
-        main(()->{if(!muted(player))send("chat",name+": "+message);});
+        main(()->{Player online=Bukkit.getPlayer(player);if(online!=null&&publicMode(online))send("chat",online.getName()+": "+message);});
     }
     private void purchaseResult(String id,boolean delivered){try{store.purchaseResult(id,delivered);}catch(Exception ex){getLogger().warning("Unable to persist purchase result");}}
     private void offlineSync(){

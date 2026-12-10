@@ -64,7 +64,8 @@ status:
   message-id: ""
 
 chat:
-  allow-paper-fallback: false
+  paper-public-enabled: true
+  # Essentials global chat is routed through ValkyriaChats.
 moderation:
   staff-role-ids: []
 leaderboard:

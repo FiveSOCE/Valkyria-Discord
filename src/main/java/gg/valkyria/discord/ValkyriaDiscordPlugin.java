@@ -52,6 +52,7 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
         Bukkit.getServicesManager().register(DiscordApi.class,this,this,ServicePriority.Normal);
         Bukkit.getPluginManager().registerEvents(this,this);
         bindEvents();
+        Bukkit.getScheduler().runTaskTimer(this,this::offlineSync,1200L,Math.max(300,getConfig().getLong("rank-sync.offline-interval-seconds",1800))*20L);
         leaderboardWeek=getConfig().getString("leaderboard.last-week","");
         Bukkit.getScheduler().runTaskTimer(this,this::auditTick,100L,200L);
         Bukkit.getScheduler().runTaskTimer(this,this::leaderboardTick,200L,1200L);
@@ -114,7 +115,14 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
             if(!sender.hasPermission("valkyriadiscord.admin"))return true;
             if(args.length>=4&&args[0].equalsIgnoreCase("purchase")){
                 if(!(sender instanceof ConsoleCommandSender)){sender.sendMessage("Console only.");return true;}
-                publish("store-logs","Store purchase",Map.of("Player",args[1],"Transaction",args[2],"Package",String.join(" ",Arrays.copyOfRange(args,3,args.length))));return true;
+                String player=args[1],id=args[2],pack=String.join(" ",Arrays.copyOfRange(args,3,args.length));
+                if(!enabled("store-logs")||channel("store-logs")==null||!id.matches("[A-Za-z0-9_.:-]{1,128}")){sender.sendMessage("Store notifications unavailable or invalid transaction ID.");return true;}
+                async(()->{try{
+                    if(!store.reservePurchase(id))return;
+                    TextChannel ch=channel("store-logs");if(ch==null){store.purchaseResult(id,false);return;}
+                    EmbedBuilder embed=new EmbedBuilder().setTitle("Store purchase").addField("Player",trim(clean(player),256),false).addField("Transaction",id,false).addField("Package",trim(clean(pack),500),false).setFooter(server);
+                    ch.sendMessageEmbeds(embed.build()).setAllowedMentions(Collections.emptyList()).queue(v->async(()->purchaseResult(id,true)),err->async(()->purchaseResult(id,false)));
+                }catch(Exception ex){getLogger().warning("Store notification failed: "+ex.getClass().getSimpleName());}});return true;
             }
             if(args.length>0&&args[0].equalsIgnoreCase("test")){send("bot-logs","ValkyriaDiscord test from "+server);sender.sendMessage("Test submitted to configured bot-logs channel.");}
             else if(args.length>0&&args[0].equalsIgnoreCase("sync")){Bukkit.getOnlinePlayers().forEach(this::sync);sender.sendMessage("Online rank sync requested.");}
@@ -310,8 +318,25 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
             if(channel==null||!categoryId.equals(channel.getParentCategoryId())||channel.getTopic()==null||!channel.getTopic().matches("valkyria-ticket:[0-9]+")){e.reply("Not a support ticket.").setEphemeral(true).queue();return;}
             boolean owner=channel.getTopic().equals("valkyria-ticket:"+uid),staff=e.getMember().getRoles().stream().anyMatch(staffRoles::contains);
             if(!owner&&!staff){e.reply("Not authorised.").setEphemeral(true).queue();return;}
-            e.reply("Ticket closed. This channel will be deleted.").setEphemeral(true).queue(hook->channel.delete().reason("Ticket closed by "+uid).queue());
-            publish("staff-audit","Ticket closed",Map.of("Channel",channel.getId(),"Closed by",uid));return;
+            if(!ticketBusy.add("close:"+channel.getId())){e.reply("Ticket closure already in progress.").setEphemeral(true).queue();return;}
+            e.deferReply(true).queue(hook->async(()->{
+                try{
+                    java.nio.file.Path dir=getDataFolder().toPath().resolve("ticket-transcripts");java.nio.file.Files.createDirectories(dir);
+                    java.nio.file.Path file=dir.resolve(channel.getId()+".txt");
+                    StringBuilder transcript=new StringBuilder("Ticket "+channel.getId()+" | closed by "+uid+"\\n");
+                    // Limit retained history to the most recent 5000 messages; never delete on a failed retrieval.
+                    var messages=channel.getIterableHistory().takeAsync(5000).get(90,TimeUnit.SECONDS);
+                    messages=new ArrayList<>(messages);Collections.reverse(messages);
+                    for(var msg:messages){
+                        transcript.append(msg.getTimeCreated()).append(" | ").append(msg.getAuthor().getId()).append(" | ").append(msg.getContentRaw()).append("\\n");
+                        for(var attachment:msg.getAttachments())transcript.append("Attachment: ").append(attachment.getFileName()).append(" | ").append(attachment.getUrl()).append("\\n");
+                    }
+                    java.nio.file.Path temp=java.nio.file.Files.createTempFile(dir,"ticket-",".tmp");
+                    java.nio.file.Files.writeString(temp,transcript.toString());
+                    java.nio.file.Files.move(temp,file,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                    hook.editOriginal("Transcript saved. Closing ticket.").queue(v->channel.delete().reason("Ticket closed by "+uid).queue(ok->{ticketBusy.remove("close:"+channel.getId());publish("staff-audit","Ticket closed",Map.of("Channel",channel.getId(),"Closed by",uid));},err->ticketBusy.remove("close:"+channel.getId())),err->ticketBusy.remove("close:"+channel.getId()));
+                }catch(Exception ex){ticketBusy.remove("close:"+channel.getId());hook.editOriginal("Transcript could not be saved. Ticket remains open.").queue();}
+            }),err->ticketBusy.remove("close:"+channel.getId()));return;
         }
         if(category.getTextChannels().stream().anyMatch(ch->("valkyria-ticket:"+uid).equals(ch.getTopic()))||!ticketBusy.add(uid)){e.reply("You already have an open ticket.").setEphemeral(true).queue();return;}
         String reason=trim(e.getOption("reason").getAsString(),500);
@@ -332,6 +357,30 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
     @Override public void publicChat(UUID player,String name,String message){
         if(!enabled("chat")||player==null||name==null||message==null||message.isBlank())return;
         main(()->{if(!muted(player))send("chat",name+": "+message);});
+    }
+    private void purchaseResult(String id,boolean delivered){try{store.purchaseResult(id,delivered);}catch(Exception ex){getLogger().warning("Unable to persist purchase result");}}
+    private void offlineSync(){
+        if(!enabled("rank-sync")||jda==null)return;
+        Plugin lp=Bukkit.getPluginManager().getPlugin("LuckPerms");if(lp==null)return;
+        Map<String,String> roles=rankRoles();String verified=getConfig().getString("roles.verified","");
+        async(()->{try{
+            ClassLoader loader=lp.getClass().getClassLoader();
+            Class<?> provider=Class.forName("net.luckperms.api.LuckPermsProvider",true,loader);
+            Class<?> api=Class.forName("net.luckperms.api.LuckPerms",true,loader);
+            Class<?> manager=Class.forName("net.luckperms.api.model.user.UserManager",true,loader);
+            Class<?> user=Class.forName("net.luckperms.api.model.user.User",true,loader);
+            Object um=api.getMethod("getUserManager").invoke(provider.getMethod("get").invoke(null));
+            for(var link:store.links().entrySet()){
+                if(stopping.get())return;
+                try{
+                    Object account=((CompletableFuture<?>)manager.getMethod("loadUser",UUID.class).invoke(um,link.getKey())).get(5,TimeUnit.SECONDS);
+                    String primary=String.valueOf(user.getMethod("getPrimaryGroup").invoke(account)).toLowerCase(Locale.ROOT);
+                    if(!roles.containsKey(primary))continue;
+                    if(!link.getValue().equals(store.discord(link.getKey())))continue;
+                    applyRoles(link.getValue(),new HashSet<>(roles.values()),roles.get(primary),verified);
+                }catch(Exception ex){getLogger().fine("Offline rank lookup unavailable");}
+            }
+        }catch(Exception ex){getLogger().warning("Offline rank sync unavailable");}});
     }
     private void bindEvents(){
         bind("ValkyriaPunishments","gg.mira.punishments.api.event.PunishmentIssuedEvent","punishments","Punishment issued","punishment",List.of("id","playerName","type","staff","reason","expiresAt"));

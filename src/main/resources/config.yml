@@ -75,3 +75,6 @@ leaderboard:
 tickets:
   category-id: ""
   staff-role-ids: []
+
+rank-sync:
+  offline-interval-seconds: 1800

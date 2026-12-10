@@ -10,6 +10,7 @@ final class LinkStore implements AutoCloseable {
             s.execute("PRAGMA journal_mode=WAL");
             s.execute("PRAGMA busy_timeout=5000");
             s.execute("CREATE TABLE IF NOT EXISTS links (minecraft TEXT PRIMARY KEY, discord TEXT UNIQUE NOT NULL)");
+            s.execute("CREATE TABLE IF NOT EXISTS purchases (transaction_id TEXT PRIMARY KEY, delivered INTEGER NOT NULL DEFAULT 0)");
         }
     }
     synchronized String discord(UUID id)throws SQLException{
@@ -23,6 +24,17 @@ final class LinkStore implements AutoCloseable {
     }
     synchronized String unlink(UUID id)throws SQLException{
         String old=discord(id);try(var s=db.prepareStatement("DELETE FROM links WHERE minecraft=?")){s.setString(1,id.toString());s.executeUpdate();}return old;
+    }
+    synchronized boolean reservePurchase(String id)throws SQLException{
+        try(var s=db.prepareStatement("INSERT OR IGNORE INTO purchases(transaction_id) VALUES (?)")){s.setString(1,id);return s.executeUpdate()==1;}
+    }
+    synchronized void purchaseResult(String id,boolean success)throws SQLException{
+        try(var s=db.prepareStatement(success?"UPDATE purchases SET delivered=1 WHERE transaction_id=?":"DELETE FROM purchases WHERE transaction_id=? AND delivered=0")){s.setString(1,id);s.executeUpdate();}
+    }
+    synchronized Map<UUID,String> links()throws SQLException{
+        Map<UUID,String> result=new LinkedHashMap<>();
+        try(var s=db.prepareStatement("SELECT minecraft, discord FROM links");var rows=s.executeQuery()){while(rows.next())result.put(UUID.fromString(rows.getString(1)),rows.getString(2));}
+        return result;
     }
     public synchronized void close()throws SQLException{db.close();}
 }

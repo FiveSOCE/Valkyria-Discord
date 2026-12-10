@@ -1,34 +1,61 @@
 # ValkyriaDiscord
-Network-aware official Discord bot for Valkyria. Initial foundation, not a completed multi-server platform.
 
-## Installation
-Paper 1.21.11–26.3, Java 21 baseline, matching ValkyriaCore. Paper 26.3 requires Java 25. Install only the modern JAR. Paper loads JDA and SQLite JDBC via plugin libraries. Set the environment variable VALKYRIA_DISCORD_TOKEN on the Minecraft host; never commit tokens. Configure the official guild ID, channel IDs, server ID and rank role IDs in config.yml. Enable Guild Members and Message Content intents. Grant View Channel, Send Messages, Embed Links and Manage Roles; position bot above managed player ranks but below staff. Only enable gateway on one server; other nodes are not connected to a shared transport yet.
+Official network-aware Discord bot for Valkyria. The current release supports one active Minecraft server/gateway; distributed network transport is deferred.
 
-[Modern JAR (available after successful CI publication)](https://github.com/FiveSOCE/Valkyria-Discord/releases/download/valkyria-modern-1.21.11-26.3/ValkyriaDiscord_1.21.11-26.3.jar)
+## Download and compatibility
 
-## Implemented foundation
-- Official guild-only two-way chat (linked accounts required by default); suppress mentions, bots and webhook loops; check bans/mutes on Discord ingress.
-- /discord link, status, unlink and Discord /link with ephemeral responses, single-use expiring private codes and unique UUID/Discord ID mapping in accounts.db.
-- Online rank role reconciliation and Verified role, configured player rank roles only; no staff role assignments.
-- /vdiscord status, test, sync.
-- Optional typed event adapters for punishment, report, outpost capture and season events. Core maintenance polling and editable server status message.
-- Bukkit DiscordApi service for configured routes. No raw arbitrary Discord channel routing.
-- Separate logical network and per-server routes; config toggles.
+[Download ValkyriaDiscord — Paper 1.21.11–26.3](https://github.com/FiveSOCE/Valkyria-Discord/releases/download/valkyria-modern-1.21.11-26.3/ValkyriaDiscord_1.21.11-26.3.jar)
 
-## Not yet implemented
-Shared database/transport, non-gateway node delivery, weekly F Top snapshots, tickets, notification preferences, comprehensive audit/store/event producers, offline rank reconciliation, standalone status while Minecraft is offline, Raid Alerts and Twilight Traveler. Chat routing must be tested against ValkyriaChat (private faction/staff chat must never be bridged). Verify all optional adapter accessors on staging. Account unlink role removal is best effort when Discord is available. Back up accounts.db and exclude it from season resets.
+Source d8fb0d7 passed [CI run 48450607840](https://github.com/FiveSOCE/Valkyria-Discord/actions/runs/48450607840), including both Paper API targets, tests, publication and published asset verification. Runtime testing remains outstanding.
 
-## Security
-Keep staff channels private, bot below staff roles, use a dedicated token environment variable. No token in source or config. Use only trusted role/channel IDs. Test all permissions and linking before public launch.
+Java 21 bytecode baseline; Paper 26.3 requires Java 25. Requires ValkyriaCore (MiraCore compatibility alias). Paper downloads JDA and SQLite JDBC libraries at startup.
 
-## Integration expansion
-Staff-only `/history` (Minecraft UUID) and `/case` require an allowlisted Discord role and the configured punishment channel. `/notifications` toggles configured notification roles. Staff audit polling starts at the current recent history, not a historical backfill. Weekly F Top uses cached faction land value; default Sunday 18:00 Brisbane, stores previous ranks. Enable the features individually. Raw Paper chat fallback is disabled and refuses to operate when faction/chat plugins are installed; explicit public chat producer still required. Audit delivery is best-effort, not a durable queue. Store notifications, tickets and distributed transport remain outstanding.
+## Setup
 
-## Support tickets and store hooks
-Enable tickets and configure a dedicated private ticket category plus allowed staff roles. `/ticket reason` creates a private channel; `/close-ticket` deletes it (no transcript retention yet). Bot requires Manage Channels. Store providers may use console command `vdiscord purchase <player> <transaction-id> <package name>` to notify configured private store logs; this is a notification hook, not payment verification or duplicate protection. The publicChat API is available to trusted producers, but chat routing must still be wired and validated. Multi-server transport and offline rank reconciliation remain outstanding.
+1. Install the modern JAR and matching modern ValkyriaChats release for public chat.
+2. Set VALKYRIA_DISCORD_TOKEN in the host environment. Never put the token in Git or share it publicly.
+3. Enable Guild Members and Message Content gateway intents. Invite the bot to the official guild with bot and applications.commands scopes.
+4. Grant View Channel, Send Messages, Embed Links, Read Message History, Manage Roles and (for tickets) Manage Channels. Keep its role above managed player/notification roles and below staff. Never use Administrator.
+5. Configure network.guild-id, network.server-id, channels, servers.<id>.channels, roles and feature toggles in config.yml. Keep staff and ticket channels private.
+6. Restart and use /vdiscord status and /vdiscord test. Enable optional features after configuring their IDs and testing on staging.
 
-## Reliability update
-Store notifications reserve transaction IDs in SQLite before posting; successful IDs persist across restarts. Failed requests release the reservation for a retry; a crash while a request is pending leaves the reservation blocked to avoid duplicate announcements. Offline rank reconciliation uses LuckPerms primary group and skips unmapped groups (e.g. staff); default every 30 minutes. Ticket closure archives up to 5000 recent messages and attachment references locally in ticket-transcripts before deletion; a failed archive leaves the channel open. Protect transcript files and apply an appropriate retention policy. Attachment files themselves are not downloaded.
+## Features
 
-## Public chat and live status
-Paper public chat forwards only uncancelled messages with the full online recipient set and validated public faction/channel mode. Essentials global chat requires the matching ValkyriaChats update; local and restricted messages are excluded. Discord ingress requires a linked account by default, checks punishments, rate-limits messages and ignores bot/webhook messages. Vanished staff are excluded from player count and outbound chat. Status edits a persistent Discord message, recreates it if deleted, updates the bot activity, and attempts an Offline update at graceful shutdown. A crash or lost internet connection cannot be independently detected by the in-process bot; the last-updated timestamp exposes stale data. External monitoring remains deferred.
+- Public two-way chat: explicit ValkyriaChats Essentials global hook, guarded Paper fallback, linked Discord accounts by default, bans/mutes checks, bot/webhook loop suppression, rate limiting and no Discord mentions. Local, faction, restricted and vanished-player chat is intended to be excluded; verify privacy on staging.
+- Account linking: private, expiring single-use codes, ephemeral Discord replies, unique UUID/Discord ID mapping in accounts.db.
+- Rank sync: configured player rank and Verified roles, online checks and offline LuckPerms primary group checks (default 30 minutes). Unmapped offline groups are skipped; staff roles are not automatically assigned.
+- Punishment, report, outpost capture and season event adapters; optional staff audit polling and restricted case/history lookup.
+- Weekly F Top: cached land value standings, previous ranking positions, configurable schedule (default Sunday 18:00 Australia/Brisbane).
+- Live server status: persistent editable message, player count excluding vanished staff, maintenance state, last update timestamp, recreation if deleted, bot activity and best-effort graceful shutdown update. A crash cannot be independently detected by the in-process bot.
+- Tickets: private ticket channels with allowlisted staff, one open ticket per user, local archive of up to 5000 recent messages and attachment references before deletion. Failed archive leaves the ticket open.
+- Notification preferences: opt-in configured announcement, event, giveaway and season roles.
+- Store notifications: console-only purchase hook with persistent transaction ID deduplication. Failed requests release reservations; a crash during delivery can leave an ID reserved. Not a payment verification system.
+- Bukkit DiscordApi service and logical per-gamemode channel routes.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| /discord link | Generate a private verification code |
+| /discord status | Check account link |
+| /discord unlink | Remove account link |
+| /vdiscord status | Check bot connection |
+| /vdiscord test | Send a message to bot-logs |
+| /vdiscord sync | Request online rank sync |
+| /vdiscord purchase <player> <transaction-id> <package> | Console-only store announcement |
+| Discord /link | Redeem verification code |
+| Discord /history | Staff lookup by Minecraft UUID |
+| Discord /case | Staff lookup by case ID |
+| Discord /notifications | Toggle notification role |
+| Discord /ticket | Open private support ticket |
+| Discord /close-ticket | Archive and close ticket |
+
+Moderation lookups require an allowlisted role and the configured punishment channel. Tickets need a dedicated category and staff role IDs. Many optional integrations are disabled by default.
+
+## Data and security
+
+Back up accounts.db, config.yml and ticket-transcripts; exclude them from seasonal resets. Protect transcripts and set a retention policy; attachment files are not downloaded. Account unlink role removal is best effort. Audit notifications are best effort and not a durable queue. Validate integration accessors, role permissions, status counts and public chat privacy in a live staging environment before public deployment.
+
+## Deferred
+
+Distributed database and transport, additional event producers (including Airdrops, Piñatas and Crates), advanced delivery recovery, independent crash/offline monitoring, Raid Alerts and Twilight Traveler.

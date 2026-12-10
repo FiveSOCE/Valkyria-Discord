@@ -13,7 +13,7 @@ Java 21 bytecode baseline; Paper 26.3 requires Java 25. Requires ValkyriaCore (M
 ## Setup
 
 1. Install the modern JAR and matching modern ValkyriaChats release for public chat.
-2. Set VALKYRIA_DISCORD_TOKEN in the host environment. Never put the token in Git or share it publicly.
+2. Set VALKYRIA_DISCORD_TOKEN in the host environment, or on managed hosting (such as Apex) set `network.bot-token` in the server-local config.yml. A nonblank environment token takes priority. Existing installations can add `bot-token: ""` beneath `network:` manually. Never put the token in Git, share it publicly, or expose config backups.
 3. Enable Guild Members and Message Content gateway intents. Invite the bot to the official guild with bot and applications.commands scopes.
 4. Grant View Channel, Send Messages, Embed Links, Read Message History, Manage Roles and (for tickets) Manage Channels. Keep its role above managed player/notification roles and below staff. Never use Administrator.
 5. Configure network.guild-id, network.server-id, channels, servers.<id>.channels, roles and feature toggles in config.yml. Keep staff and ticket channels private.
@@ -54,7 +54,7 @@ Moderation lookups require an allowlisted role and the configured punishment cha
 
 ## Data and security
 
-Back up accounts.db, config.yml and ticket-transcripts; exclude them from seasonal resets. Protect transcripts and set a retention policy; attachment files are not downloaded. Account unlink role removal is best effort. Audit notifications are best effort and not a durable queue. Validate integration accessors, role permissions, status counts and public chat privacy in a live staging environment before public deployment.
+Back up accounts.db, config.yml and ticket-transcripts; exclude them from seasonal resets. Restrict access to config.yml and its backups if they contain a bot token. Protect transcripts and set a retention policy; attachment files are not downloaded. Account unlink role removal is best effort. Audit notifications are best effort and not a durable queue. Validate integration accessors, role permissions, status counts and public chat privacy in a live staging environment before public deployment.
 
 ## Deferred
 

@@ -60,8 +60,10 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
         Bukkit.getScheduler().runTaskTimer(this,this::auditTick,100L,200L);
         Bukkit.getScheduler().runTaskTimer(this,this::leaderboardTick,200L,1200L);
         if(getConfig().getBoolean("network.gateway-enabled",true)){
-            String token=System.getenv(getConfig().getString("network.token-environment","VALKYRIA_DISCORD_TOKEN"));
-            if(token==null||token.isBlank()||guild.isBlank())getLogger().warning("Set token environment variable and guild ID before connecting.");
+            String envName=getConfig().getString("network.token-environment","VALKYRIA_DISCORD_TOKEN").strip();
+            String envToken=envName.isEmpty()?null:System.getenv(envName);
+            final String token=envToken!=null&&!envToken.isBlank()?envToken.strip():getConfig().getString("network.bot-token","").strip();
+            if(token.isBlank()||guild.isBlank())getLogger().warning("Configure network.bot-token (or the token environment variable) and guild ID before connecting.");
             else worker.execute(()->{try{
                 JDA connection=JDABuilder.createDefault(token).enableIntents(GatewayIntent.MESSAGE_CONTENT,GatewayIntent.GUILD_MEMBERS).addEventListeners(new Gateway()).build();
                 if(stopping.get()){connection.shutdownNow();return;}jda=connection;

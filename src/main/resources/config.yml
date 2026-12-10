@@ -4,6 +4,8 @@ network:
   server-id: factions
   # Only enable one gateway instance across the network.
   gateway-enabled: true
+  # Environment variable takes priority; config token is a fallback for managed hosts.
+  bot-token: ""
   token-environment: VALKYRIA_DISCORD_TOKEN
   invite-url: ""
 features:

@@ -1,0 +1,25 @@
+name: ValkyriaDiscord
+version: 0.1.0
+main: gg.valkyria.discord.ValkyriaDiscordPlugin
+api-version: '1.21'
+author: FiveSOCE
+description: Network-wide Discord bridge and account linking.
+depend: [MiraCore]
+softdepend: [LuckPerms, MiraPunishments, MiraReports, MiraOutposts, MiraSeasons, ValkyriaChat, MiraChat, MiraFactions]
+libraries:
+  - net.dv8tion:JDA:5.3.2
+  - org.xerial:sqlite-jdbc:3.49.1.0
+commands:
+  discord:
+    description: Link your Discord account
+    usage: /discord <link|status|unlink>
+    permission: valkyriadiscord.use
+  vdiscord:
+    description: Discord bridge administration
+    usage: /vdiscord <status|test|sync>
+    permission: valkyriadiscord.admin
+permissions:
+  valkyriadiscord.use:
+    default: true
+  valkyriadiscord.admin:
+    default: op

@@ -1,0 +1,58 @@
+network:
+  name: Valkyria Network
+  guild-id: ""
+  server-id: factions
+  # Only enable one gateway instance across the network.
+  gateway-enabled: true
+  token-environment: VALKYRIA_DISCORD_TOKEN
+  invite-url: ""
+features:
+  chat: true
+  linking: true
+  rank-sync: true
+  punishments: true
+  reports: true
+  events: true
+  maintenance: true
+  server-status: true
+  staff-audit: false
+  leaderboard: false
+  tickets: false
+  store-logs: false
+  twilight-traveler: false
+channels:
+  punishments: ""
+  reports: ""
+  maintenance: ""
+  server-status: ""
+  account-links: ""
+  staff-audit: ""
+  store-logs: ""
+  bot-logs: ""
+servers:
+  factions:
+    display-name: Factions
+    channels:
+      chat: ""
+      events: ""
+      leaderboard: ""
+      seasons: ""
+      twilight-traveler: ""
+roles:
+  verified: ""
+  ranks:
+    hestia: ""
+    hermes: ""
+    demeter: ""
+    artemis: ""
+    apollo: ""
+    ares: ""
+    athena: ""
+    poseidon: ""
+    zeus: ""
+linking:
+  code-expiry-seconds: 300
+  require-linked-chat: true
+status:
+  interval-seconds: 60
+  message-id: ""

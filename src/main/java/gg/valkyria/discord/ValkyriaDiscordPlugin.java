@@ -1,0 +1,213 @@
+package gg.valkyria.discord;
+
+import io.papermc.paper.event.player.AsyncChatEvent;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import net.dv8tion.jda.api.*;
+import net.dv8tion.jda.api.entities.*;
+import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
+import net.dv8tion.jda.api.events.message.MessageReceivedEvent;
+import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent;
+import net.dv8tion.jda.api.hooks.ListenerAdapter;
+import net.dv8tion.jda.api.requests.GatewayIntent;
+import net.dv8tion.jda.api.interactions.commands.OptionType;
+import net.dv8tion.jda.api.interactions.commands.build.Commands;
+import org.bukkit.Bukkit;
+import org.bukkit.command.*;
+import org.bukkit.entity.Player;
+import org.bukkit.event.*;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.plugin.*;
+import org.bukkit.plugin.java.JavaPlugin;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,DiscordApi {
+    private volatile JDA jda;
+    private LinkStore store;
+    private final LinkCodes codes=new LinkCodes();
+    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final Map<String,Long> attempts=new ConcurrentHashMap<>();
+    private final AtomicBoolean stopping=new AtomicBoolean();
+    private final AtomicBoolean statusBusy=new AtomicBoolean();
+    private String guild,server;
+    private String lastMaintenance;
+    private volatile String statusMessage="";
+    private final Map<String,String> routes=new HashMap<>();
+    private final Map<String,Boolean> flags=new HashMap<>();
+    @Override public void onEnable(){
+        saveDefaultConfig();getDataFolder().mkdirs();
+        guild=getConfig().getString("network.guild-id","");server=getConfig().getString("network.server-id","factions");
+        var features=getConfig().getConfigurationSection("features");if(features!=null)for(String k:features.getKeys(false))flags.put(k,features.getBoolean(k));
+        for(String route:List.of("punishments","reports","maintenance","server-status","account-links","staff-audit","store-logs","bot-logs","chat","events","leaderboard","seasons","twilight-traveler")){
+            boolean local=Set.of("chat","events","leaderboard","seasons","twilight-traveler").contains(route);
+            routes.put(route,getConfig().getString((local?"servers."+server+".channels.":"channels.")+route,""));
+        }
+        statusMessage=getConfig().getString("status.message-id","");
+        try{store=new LinkStore(getDataFolder().toPath().resolve("accounts.db"));}catch(Exception ex){getLogger().severe("Account database unavailable: "+ex.getMessage());getServer().getPluginManager().disablePlugin(this);return;}
+        Bukkit.getServicesManager().register(DiscordApi.class,this,this,ServicePriority.Normal);
+        Bukkit.getPluginManager().registerEvents(this,this);
+        bindEvents();
+        if(getConfig().getBoolean("network.gateway-enabled",true)){
+            String token=System.getenv(getConfig().getString("network.token-environment","VALKYRIA_DISCORD_TOKEN"));
+            if(token==null||token.isBlank()||guild.isBlank())getLogger().warning("Set token environment variable and guild ID before connecting.");
+            else worker.execute(()->{try{
+                JDA connection=JDABuilder.createDefault(token).enableIntents(GatewayIntent.MESSAGE_CONTENT,GatewayIntent.GUILD_MEMBERS).addEventListeners(new Gateway()).build();
+                if(stopping.get()){connection.shutdownNow();return;}jda=connection;
+                connection.awaitReady();if(stopping.get())return;
+                Guild target=connection.getGuildById(guild);
+                if(target!=null)target.upsertCommand(Commands.slash("link","Link your Minecraft account").addOption(OptionType.STRING,"code","Your private Minecraft verification code",true)).queue();
+                else getLogger().warning("Configured Discord guild not found.");
+            }catch(Exception ex){getLogger().warning("Discord connection failed: "+ex.getClass().getSimpleName());}});
+        }
+        Bukkit.getScheduler().runTaskTimer(this,this::statusTick,100L,Math.max(15,getConfig().getLong("status.interval-seconds",60))*20L);
+        Bukkit.getScheduler().runTaskTimer(this,()->Bukkit.getOnlinePlayers().forEach(this::sync),200L,1200L);
+    }
+    @Override public void onDisable(){
+        stopping.set(true);JDA conn=jda;if(conn!=null)conn.shutdownNow();
+        Bukkit.getServicesManager().unregisterAll(this);worker.shutdownNow();
+        if(store!=null)try{store.close();}catch(Exception ignored){}
+    }
+    private boolean enabled(String key){return flags.getOrDefault(key,false);}
+    private TextChannel channel(String route){
+        JDA conn=jda;String id=routes.getOrDefault(route,"");if(conn==null||id.isBlank())return null;
+        try{TextChannel c=conn.getTextChannelById(id);return c!=null&&c.getGuild().getId().equals(guild)?c:null;}catch(IllegalArgumentException ex){return null;}
+    }
+    private void main(Runnable r){if(!stopping.get())Bukkit.getScheduler().runTask(this,r);}
+    private void async(Runnable r){if(!stopping.get())try{worker.execute(r);}catch(RejectedExecutionException ignored){}}
+    private String trim(String s,int n){return s==null?"":s.substring(0,Math.min(n,s.length()));}
+    private String clean(String s){return s.replace("@","@\u200b");}
+    private void send(String route,String message){TextChannel c=channel(route);if(c!=null)c.sendMessage(trim(clean(message),1900)).setAllowedMentions(Collections.emptyList()).queue(null,e->getLogger().warning("Discord send failed: "+route));}
+    @Override public void publish(String route,String title,Map<String,String> fields){
+        String flag=switch(route){case "seasons"->"events";case "account-links"->"linking";default->route;};
+        if(!enabled(flag))return;
+        TextChannel c=channel(route);if(c==null)return;
+        EmbedBuilder e=new EmbedBuilder().setTitle(trim(clean(title),256)).setColor(0x7950B8).setFooter(server);
+        int count=0;for(var field:fields.entrySet()){if(++count>10)break;e.addField(trim(clean(field.getKey()),100),trim(clean(String.valueOf(field.getValue())),400),false);}
+        c.sendMessageEmbeds(e.build()).setAllowedMentions(Collections.emptyList()).queue(null,err->getLogger().warning("Discord embed failed: "+route));
+    }
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void chat(AsyncChatEvent e){
+        if(!enabled("chat"))return;
+        String msg=PlainTextComponentSerializer.plainText().serialize(e.message());
+        send("chat",e.getPlayer().getName()+": "+msg);
+    }
+    @EventHandler public void join(PlayerJoinEvent e){sync(e.getPlayer());}
+    @Override public boolean onCommand(CommandSender sender,Command command,String label,String[] args){
+        if(command.getName().equals("vdiscord")){
+            if(!sender.hasPermission("valkyriadiscord.admin"))return true;
+            if(args.length>0&&args[0].equalsIgnoreCase("test")){send("bot-logs","ValkyriaDiscord test from "+server);sender.sendMessage("Test submitted to configured bot-logs channel.");}
+            else if(args.length>0&&args[0].equalsIgnoreCase("sync")){Bukkit.getOnlinePlayers().forEach(this::sync);sender.sendMessage("Online rank sync requested.");}
+            else sender.sendMessage("Discord: "+(jda==null?"not connected":jda.getStatus().name())+" | "+server);
+            return true;
+        }
+        if(!(sender instanceof Player p))return true;
+        UUID id=p.getUniqueId();String action=args.length==0?"status":args[0].toLowerCase(Locale.ROOT);
+        if(!enabled("linking")){p.sendMessage("Account linking is disabled.");return true;}
+        long ttl=Math.max(30,Math.min(600,getConfig().getLong("linking.code-expiry-seconds",300)))*1000;
+        async(()->{try{
+            String dc=store.discord(id);
+            switch(action){
+                case "link"->{if(dc!=null){main(()->p.sendMessage("Already linked. Unlink first."));return;}
+                    String code=codes.issue(id,System.currentTimeMillis(),ttl);main(()->p.sendMessage("Private code: "+code+" — use /link in the official Discord. Never share this code."));}
+                case "unlink"->{codes.invalidate(id);String old=store.unlink(id);if(old!=null)main(()->removeRoles(old));main(()->p.sendMessage(old==null?"Not linked.":"Account unlinked."));}
+                case "status"->main(()->p.sendMessage(dc==null?"Not linked. Use /discord link.":"Discord account linked."));
+                default->main(()->p.sendMessage("/discord <link|status|unlink>"));
+            }
+        }catch(Exception ex){main(()->p.sendMessage("Account service unavailable."));}});
+        return true;
+    }
+    private final class Gateway extends ListenerAdapter {
+        @Override public void onSlashCommandInteraction(SlashCommandInteractionEvent e){
+            if(!e.getName().equals("link")||e.getGuild()==null||!e.getGuild().getId().equals(guild)||!enabled("linking"))return;
+            String user=e.getUser().getId();long now=System.currentTimeMillis();Long previous=attempts.put(user,now);
+            attempts.entrySet().removeIf(x->now-x.getValue()>60000);
+            if(previous!=null&&now-previous<5000){e.reply("Try again in a few seconds.").setEphemeral(true).queue();return;}
+            String code=e.getOption("code")==null?"":e.getOption("code").getAsString();
+            e.deferReply(true).queue(hook->async(()->{try{
+                if(store.minecraft(user)!=null){hook.editOriginal("This Discord account is already linked.").queue();return;}
+                UUID id=codes.consume(code,now);
+                if(id==null||!store.link(id,user)){hook.editOriginal("Invalid, expired or already used code.").queue();return;}
+                hook.editOriginal("Account linked successfully.").queue();
+                publish("account-links","Account linked",Map.of("Minecraft UUID",id.toString(),"Discord ID",user));
+                main(()->{Player p=Bukkit.getPlayer(id);if(p!=null)sync(p);});
+            }catch(Exception ex){hook.editOriginal("Account service unavailable.").queue();}}));
+        }
+        @Override public void onMessageReceived(MessageReceivedEvent e){
+            if(!enabled("chat")||!e.isFromGuild()||!e.getGuild().getId().equals(guild)||e.getAuthor().isBot()||e.isWebhookMessage()||!e.getChannel().getId().equals(routes.get("chat")))return;
+            String id=e.getAuthor().getId(),name=e.getAuthor().getName(),message=trim(e.getMessage().getContentDisplay(),500);
+            if(message.isBlank())return;
+            async(()->{try{UUID mc=store.minecraft(id);
+                main(()->{if(mc==null&&getConfig().getBoolean("linking.require-linked-chat",true))return;
+                    if(mc!=null&&muted(mc))return;
+                    Bukkit.broadcast(Component.text("[Discord] "+name+" » "+message));});
+            }catch(Exception ignored){}});
+        }
+    }
+    private boolean muted(UUID id){
+        if(Bukkit.getPluginManager().getPlugin("ValkyriaPunishments")==null&&Bukkit.getPluginManager().getPlugin("MiraPunishments")==null)return false;
+        try{Class<?> api=pluginClass("ValkyriaPunishments","gg.mira.punishments.MiraPunishmentsPlugin$PunishmentApi");Object svc=Bukkit.getServicesManager().load(api);return svc==null||Boolean.TRUE.equals(api.getMethod("isMuted",UUID.class).invoke(svc,id))||Boolean.TRUE.equals(api.getMethod("isBanned",UUID.class).invoke(svc,id));}catch(Exception ex){return true;}
+    }
+    private Class<?> pluginClass(String name,String type)throws Exception{
+        Plugin p=Bukkit.getPluginManager().getPlugin(name);if(p==null)throw new ClassNotFoundException(name);
+        return Class.forName(type,true,p.getClass().getClassLoader());
+    }
+    private Map<String,String> rankRoles(){
+        Map<String,String> m=new LinkedHashMap<>();for(String rank:List.of("hestia","hermes","demeter","artemis","apollo","ares","athena","poseidon","zeus")){
+            String id=getConfig().getString("roles.ranks."+rank,"");if(!id.isBlank())m.put(rank,id);
+        }return m;
+    }
+    private void sync(Player p){
+        if(!enabled("rank-sync")||jda==null)return;
+        UUID uuid=p.getUniqueId();Map<String,String> roles=rankRoles();String rank=null;
+        for(String r:roles.keySet())if(p.hasPermission("group."+r))rank=r;
+        String wanted=rank==null?null:roles.get(rank),verified=getConfig().getString("roles.verified","");
+        async(()->{try{String id=store.discord(uuid);if(id!=null)applyRoles(id,new HashSet<>(roles.values()),wanted,verified);}catch(Exception ignored){}});
+    }
+    private void removeRoles(String id){Set<String> managed=new HashSet<>(rankRoles().values());String v=getConfig().getString("roles.verified","");if(!v.isBlank())managed.add(v);applyRoles(id,managed,null,"");}
+    private void applyRoles(String id,Set<String> managed,String desired,String verified){
+        JDA conn=jda;if(conn==null)return;Guild g=conn.getGuildById(guild);if(g==null)return;
+        g.retrieveMemberById(id).queue(member->{
+            Set<String> wanted=new HashSet<>();if(desired!=null)wanted.add(desired);if(!verified.isBlank())wanted.add(verified);
+            List<Role> add=new ArrayList<>(),remove=new ArrayList<>();
+            for(String rid:wanted){Role r=g.getRoleById(rid);if(r!=null&&!r.isManaged()&&g.getSelfMember().canInteract(r)&&!member.getRoles().contains(r))add.add(r);}
+            for(Role r:member.getRoles())if(managed.contains(r.getId())&&!wanted.contains(r.getId())&&!r.isManaged()&&g.getSelfMember().canInteract(r))remove.add(r);
+            if(!add.isEmpty()||!remove.isEmpty())g.modifyMemberRoles(member,add,remove).queue(null,err->getLogger().warning("Role sync failed"));
+        },err->{});
+    }
+    private void statusTick(){
+        try{
+            Class<?> api=pluginClass("ValkyriaCore","com.mira.core.api.MaintenanceService");Object svc=Bukkit.getServicesManager().load(api);
+            if(svc!=null){boolean active=(boolean)api.getMethod("enabled").invoke(svc);String state=Boolean.toString(active);
+                if(lastMaintenance!=null&&!lastMaintenance.equals(state))publish("maintenance",active?"Maintenance enabled":"Maintenance ended",Map.of("Server",server));
+                lastMaintenance=state;}
+        }catch(Exception ignored){}
+        if(!enabled("server-status")||!statusBusy.compareAndSet(false,true))return;
+        TextChannel c=channel("server-status");if(c==null){statusBusy.set(false);return;}
+        String text=server+" | Players: "+Bukkit.getOnlinePlayers().size()+"/"+Bukkit.getMaxPlayers()+" | "+("true".equals(lastMaintenance)?"Maintenance":"Online");
+        if(statusMessage.isBlank())c.sendMessage(text).setAllowedMentions(Collections.emptyList()).queue(m->{statusMessage=m.getId();main(()->{getConfig().set("status.message-id",statusMessage);saveConfig();});statusBusy.set(false);},err->statusBusy.set(false));
+        else c.editMessageById(statusMessage,text).setAllowedMentions(Collections.emptyList()).queue(m->statusBusy.set(false),err->statusBusy.set(false));
+    }
+    private void bindEvents(){
+        bind("ValkyriaPunishments","gg.mira.punishments.api.event.PunishmentIssuedEvent","punishments","Punishment issued","punishment",List.of("id","playerName","type","staff","reason","expiresAt"));
+        bind("ValkyriaPunishments","gg.mira.punishments.api.event.PunishmentRevokedEvent","punishments","Punishment revoked","punishment",List.of("id","playerName","type","staff","reason","revokedBy"));
+        bind("ValkyriaPunishments","gg.mira.punishments.api.event.PunishmentExpiredEvent","punishments","Punishment expired","punishment",List.of("id","playerName","type","reason"));
+        bind("ValkyriaReports","gg.mira.reports.api.event.ReportCreatedEvent","reports","Report created","report",List.of("id","reporterName","targetName","reason","status"));
+        bind("ValkyriaReports","gg.mira.reports.api.event.ReportStatusChangeEvent","reports","Report updated","report",List.of("id","status"));
+        bind("ValkyriaOutposts","gg.mira.outposts.api.event.OutpostCapturedEvent","events","Outpost captured","outpost",List.of("id","ownerName","channel"));
+        bind("ValkyriaSeasons","com.mira.seasons.api.event.MiraSeasonStartedEvent","seasons","Season started",null,List.of("seasonId","displayName"));
+        bind("ValkyriaSeasons","com.mira.seasons.api.event.MiraSeasonEndedEvent","seasons","Season ended",null,List.of("seasonId","displayName","reason"));
+    }
+    @SuppressWarnings("unchecked") private void bind(String plugin,String name,String route,String title,String accessor,List<String> fields){
+        if(!enabled(route.equals("seasons")?"events":route))return;
+        try{Class<? extends Event> type=(Class<? extends Event>)pluginClass(plugin,name).asSubclass(Event.class);
+            Bukkit.getPluginManager().registerEvent(type,this,EventPriority.MONITOR,(listener,event)->{
+                try{Object value=accessor==null?event:event.getClass().getMethod(accessor).invoke(event);
+                    Map<String,String> values=new LinkedHashMap<>();for(String field:fields)try{values.put(field,String.valueOf(value.getClass().getMethod(field).invoke(value)));}catch(ReflectiveOperationException ignored){}
+                    publish(route,title,values);
+                }catch(Exception ex){getLogger().warning("Event integration failed: "+name);}
+            },this,true);
+        }catch(Exception ex){getLogger().info("Optional integration unavailable: "+name);}
+    }
+}

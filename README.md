@@ -1,2 +1,22 @@
-# Valkyria-Discord
-Discord integration for ValkyriaPVP
+# ValkyriaDiscord
+Network-aware official Discord bot for Valkyria. Initial foundation, not a completed multi-server platform.
+
+## Installation
+Paper 1.21.11–26.3, Java 21 baseline, matching ValkyriaCore. Paper 26.3 requires Java 25. Install only the modern JAR. Paper loads JDA and SQLite JDBC via plugin libraries. Set the environment variable VALKYRIA_DISCORD_TOKEN on the Minecraft host; never commit tokens. Configure the official guild ID, channel IDs, server ID and rank role IDs in config.yml. Enable Guild Members and Message Content intents. Grant View Channel, Send Messages, Embed Links and Manage Roles; position bot above managed player ranks but below staff. Only enable gateway on one server; other nodes are not connected to a shared transport yet.
+
+[Modern JAR (available after successful CI publication)](https://github.com/FiveSOCE/Valkyria-Discord/releases/download/valkyria-modern-1.21.11-26.3/ValkyriaDiscord_1.21.11-26.3.jar)
+
+## Implemented foundation
+- Official guild-only two-way chat (linked accounts required by default); suppress mentions, bots and webhook loops; check bans/mutes on Discord ingress.
+- /discord link, status, unlink and Discord /link with ephemeral responses, single-use expiring private codes and unique UUID/Discord ID mapping in accounts.db.
+- Online rank role reconciliation and Verified role, configured player rank roles only; no staff role assignments.
+- /vdiscord status, test, sync.
+- Optional typed event adapters for punishment, report, outpost capture and season events. Core maintenance polling and editable server status message.
+- Bukkit DiscordApi service for configured routes. No raw arbitrary Discord channel routing.
+- Separate logical network and per-server routes; config toggles.
+
+## Not yet implemented
+Shared database/transport, non-gateway node delivery, weekly F Top snapshots, tickets, notification preferences, comprehensive audit/store/event producers, offline rank reconciliation, standalone status while Minecraft is offline, Raid Alerts and Twilight Traveler. Chat routing must be tested against ValkyriaChat (private faction/staff chat must never be bridged). Verify all optional adapter accessors on staging. Account unlink role removal is best effort when Discord is available. Back up accounts.db and exclude it from season resets.
+
+## Security
+Keep staff channels private, bot below staff roles, use a dedicated token environment variable. No token in source or config. Use only trusted role/channel IDs. Test all permissions and linking before public launch.

@@ -16,7 +16,7 @@ commands:
     permission: valkyriadiscord.use
   vdiscord:
     description: Discord bridge administration
-    usage: /vdiscord <status|test|sync>
+    usage: /vdiscord <status|test|sync|purchase>
     permission: valkyriadiscord.admin
 permissions:
   valkyriadiscord.use:

@@ -71,3 +71,7 @@ leaderboard:
   timezone: Australia/Brisbane
   day: 7
   hour: 18
+
+tickets:
+  category-id: ""
+  staff-role-ids: []

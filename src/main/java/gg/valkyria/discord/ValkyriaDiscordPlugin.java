@@ -68,6 +68,8 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
                     target.upsertCommand(Commands.slash("history","Staff: player moderation history").addOption(OptionType.STRING,"player","Minecraft UUID",true)).queue();
                     target.upsertCommand(Commands.slash("case","Staff: inspect a moderation case").addOption(OptionType.STRING,"id","Case ID",true)).queue();
                     target.upsertCommand(Commands.slash("notifications","Toggle a notification role").addOption(OptionType.STRING,"type","Notification type",true)).queue();
+                    target.upsertCommand(Commands.slash("ticket","Open a private support ticket").addOption(OptionType.STRING,"reason","Brief reason",true)).queue();
+                    target.upsertCommand(Commands.slash("close-ticket","Close your support ticket")).queue();
                 }
                 else getLogger().warning("Configured Discord guild not found.");
             }catch(Exception ex){getLogger().warning("Discord connection failed: "+ex.getClass().getSimpleName());}});
@@ -110,6 +112,10 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
     @Override public boolean onCommand(CommandSender sender,Command command,String label,String[] args){
         if(command.getName().equals("vdiscord")){
             if(!sender.hasPermission("valkyriadiscord.admin"))return true;
+            if(args.length>=4&&args[0].equalsIgnoreCase("purchase")){
+                if(!(sender instanceof ConsoleCommandSender)){sender.sendMessage("Console only.");return true;}
+                publish("store-logs","Store purchase",Map.of("Player",args[1],"Transaction",args[2],"Package",String.join(" ",Arrays.copyOfRange(args,3,args.length))));return true;
+            }
             if(args.length>0&&args[0].equalsIgnoreCase("test")){send("bot-logs","ValkyriaDiscord test from "+server);sender.sendMessage("Test submitted to configured bot-logs channel.");}
             else if(args.length>0&&args[0].equalsIgnoreCase("sync")){Bukkit.getOnlinePlayers().forEach(this::sync);sender.sendMessage("Online rank sync requested.");}
             else sender.sendMessage("Discord: "+(jda==null?"not connected":jda.getStatus().name())+" | "+server);
@@ -136,6 +142,7 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
             if(e.getGuild()==null||!e.getGuild().getId().equals(guild))return;
             if(e.getName().equals("history")||e.getName().equals("case")){moderationLookup(e);return;}
             if(e.getName().equals("notifications")){notification(e);return;}
+            if(e.getName().equals("ticket")||e.getName().equals("close-ticket")){ticket(e);return;}
             if(!e.getName().equals("link")||!enabled("linking"))return;
             String user=e.getUser().getId();long now=System.currentTimeMillis();Long previous=attempts.put(user,now);
             attempts.entrySet().removeIf(x->now-x.getValue()>60000);
@@ -285,9 +292,46 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
         if(!Set.of("announcements","events","giveaways","seasons").contains(type)){e.reply("Choose announcements, events, giveaways or seasons.").setEphemeral(true).queue();return;}
         String id=getConfig().getString("roles.notifications."+type,"");
         Role role=id.isBlank()?null:e.getGuild().getRoleById(id);
-        if(role==null||role.isManaged()||!e.getGuild().getSelfMember().canInteract(role)||role.hasPermission(net.dv8tion.jda.api.Permission.ADMINISTRATOR,net.dv8tion.jda.api.Permission.MANAGE_ROLES)){e.reply("Role unavailable.").setEphemeral(true).queue();return;}
+        if(role==null||role.isPublicRole()||rankRoles().containsValue(id)||getConfig().getStringList("moderation.staff-role-ids").contains(id)||getConfig().getStringList("tickets.staff-role-ids").contains(id)||id.equals(getConfig().getString("roles.verified"))||role.isManaged()||!e.getGuild().getSelfMember().canInteract(role)||role.hasPermission(net.dv8tion.jda.api.Permission.ADMINISTRATOR,net.dv8tion.jda.api.Permission.MANAGE_ROLES)){e.reply("Role unavailable.").setEphemeral(true).queue();return;}
         boolean remove=e.getMember().getRoles().contains(role);
         e.deferReply(true).queue(hook->(remove?e.getGuild().removeRoleFromMember(e.getMember(),role):e.getGuild().addRoleToMember(e.getMember(),role)).queue(v->hook.editOriginal(remove?"Notifications disabled.":"Notifications enabled.").queue(),err->hook.editOriginal("Role update failed.").queue()));
+    }
+    private final Set<String> ticketBusy=ConcurrentHashMap.newKeySet();
+    private void ticket(SlashCommandInteractionEvent e){
+        if(!enabled("tickets")||e.getMember()==null){e.reply("Tickets unavailable.").setEphemeral(true).queue();return;}
+        Guild g=e.getGuild();String uid=e.getUser().getId();
+        String categoryId=getConfig().getString("tickets.category-id","");
+        var category=categoryId.isBlank()?null:g.getCategoryById(categoryId);
+        List<String> staffIds=getConfig().getStringList("tickets.staff-role-ids");
+        var staffRoles=staffIds.stream().map(g::getRoleById).filter(Objects::nonNull).filter(role->!role.isPublicRole()).toList();
+        if(category==null||staffRoles.isEmpty()){e.reply("Ticket system not configured.").setEphemeral(true).queue();return;}
+        if(e.getName().equals("close-ticket")){
+            TextChannel channel=g.getTextChannelById(e.getChannel().getId());
+            if(channel==null||!categoryId.equals(channel.getParentCategoryId())||channel.getTopic()==null||!channel.getTopic().matches("valkyria-ticket:[0-9]+")){e.reply("Not a support ticket.").setEphemeral(true).queue();return;}
+            boolean owner=channel.getTopic().equals("valkyria-ticket:"+uid),staff=e.getMember().getRoles().stream().anyMatch(staffRoles::contains);
+            if(!owner&&!staff){e.reply("Not authorised.").setEphemeral(true).queue();return;}
+            e.reply("Ticket closed. This channel will be deleted.").setEphemeral(true).queue(hook->channel.delete().reason("Ticket closed by "+uid).queue());
+            publish("staff-audit","Ticket closed",Map.of("Channel",channel.getId(),"Closed by",uid));return;
+        }
+        if(category.getTextChannels().stream().anyMatch(ch->("valkyria-ticket:"+uid).equals(ch.getTopic()))||!ticketBusy.add(uid)){e.reply("You already have an open ticket.").setEphemeral(true).queue();return;}
+        String reason=trim(e.getOption("reason").getAsString(),500);
+        var view=net.dv8tion.jda.api.Permission.VIEW_CHANNEL;
+        var send=net.dv8tion.jda.api.Permission.MESSAGE_SEND;
+        var read=net.dv8tion.jda.api.Permission.MESSAGE_HISTORY;
+        var access=EnumSet.of(view,send,read);
+        var create=category.createTextChannel("ticket-"+uid).setTopic("valkyria-ticket:"+uid)
+            .addPermissionOverride(g.getPublicRole(),Collections.emptySet(),EnumSet.of(view))
+            .addPermissionOverride(e.getMember(),access,Collections.emptySet())
+            .addPermissionOverride(g.getSelfMember(),EnumSet.of(view,send,read,net.dv8tion.jda.api.Permission.MANAGE_CHANNEL),Collections.emptySet());
+        for(Role role:staffRoles)create.addPermissionOverride(role,access,Collections.emptySet());
+        e.deferReply(true).queue(hook->create.queue(ch->{
+            ticketBusy.remove(uid);ch.sendMessage("Support ticket opened by "+uid+"\nReason: "+clean(reason)+"\nUse /close-ticket to close.").setAllowedMentions(Collections.emptyList()).queue();
+            hook.editOriginal("Ticket created: <#"+ch.getId()+">").queue();
+        },err->{ticketBusy.remove(uid);hook.editOriginal("Ticket creation failed.").queue();}),err->ticketBusy.remove(uid));
+    }
+    @Override public void publicChat(UUID player,String name,String message){
+        if(!enabled("chat")||player==null||name==null||message==null||message.isBlank())return;
+        main(()->{if(!muted(player))send("chat",name+": "+message);});
     }
     private void bindEvents(){
         bind("ValkyriaPunishments","gg.mira.punishments.api.event.PunishmentIssuedEvent","punishments","Punishment issued","punishment",List.of("id","playerName","type","staff","reason","expiresAt"));

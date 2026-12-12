@@ -210,14 +210,14 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
         }
         @Override public void onMessageReceived(MessageReceivedEvent e){
             if(!enabled("chat")||!e.isFromGuild()||!e.getGuild().getId().equals(guild)||e.getAuthor().isBot()||e.isWebhookMessage()||!e.getChannel().getId().equals(routes.get("chat")))return;
-            String id=e.getAuthor().getId(),name=e.getAuthor().getName(),message=trim(e.getMessage().getContentDisplay(),500);
+            String id=e.getAuthor().getId(),name=trim(chatLiteral(e.getMember()!=null?e.getMember().getEffectiveName():e.getAuthor().getName()),100),message=trim(chatLiteral(e.getMessage().getContentDisplay()),500);
             if(message.isBlank()||message.startsWith("/")||message.startsWith("!"))return;
             long now=System.currentTimeMillis();Long previous=chatTimes.put(id,now);chatTimes.entrySet().removeIf(x->now-x.getValue()>60000);if(previous!=null&&now-previous<1000)return;
             async(()->{try{UUID mc=store.minecraft(id);
                 main(()->{if(mc==null&&getConfig().getBoolean("linking.require-linked-chat",true))return;
                     if(mc!=null&&muted(mc))return;
-                    Bukkit.broadcast(Component.text("[Discord] "+name+" » "+message.replaceAll("[\\\\p{Cntrl}§]"," ")));});
-            }catch(Exception ignored){}});
+                    Bukkit.broadcast(Component.text("[Discord] ",net.kyori.adventure.text.format.NamedTextColor.DARK_PURPLE).append(Component.text(name,net.kyori.adventure.text.format.NamedTextColor.LIGHT_PURPLE)).append(Component.text(" » ",net.kyori.adventure.text.format.NamedTextColor.DARK_GRAY)).append(Component.text(message,net.kyori.adventure.text.format.NamedTextColor.WHITE)));});
+            }catch(Exception ex){getLogger().warning("Incoming Discord chat lookup failed: "+ex.getClass().getSimpleName());}});
         }
     }
     private boolean muted(UUID id){
@@ -417,7 +417,44 @@ public final class ValkyriaDiscordPlugin extends JavaPlugin implements Listener,
     }
     @Override public void publicChat(UUID player,String name,String message){
         if(!enabled("chat")||player==null||name==null||message==null||message.isBlank())return;
-        main(()->{Player online=Bukkit.getPlayer(player);if(online!=null&&publicMode(online))send("chat",online.getName()+": "+message);});
+        main(()->{Player online=Bukkit.getPlayer(player);if(online!=null&&publicMode(online))send("chat",discordMarkdown(styledName(online))+": "+discordMarkdown(chatLiteral(message)));});
+    }
+    static String chatLiteral(String value){
+        if(value==null)return "";
+        return value.replaceAll("(?i)§[0-9a-fk-orx]","").replace('§',' ').replaceAll("[\\p{Cc}\\p{Cf}]"," ").strip();
+    }
+    static String discordMarkdown(String value){
+        StringBuilder out=new StringBuilder();
+        for(char c:value.toCharArray()){
+            if("\\*_~|>[]".indexOf(c)>=0||c==96)out.append('\\');
+            out.append(c);
+        }
+        return out.toString();
+    }
+    private String styledName(Player p){
+        String display=chatLiteral(p.getDisplayName());
+        if(display.isBlank())display=p.getName();
+        try{
+            var lp=Bukkit.getPluginManager().getPlugin("LuckPerms");
+            if(lp==null||!lp.isEnabled())return display;
+            var loader=lp.getClass().getClassLoader();
+            Class<?> provider=Class.forName("net.luckperms.api.LuckPermsProvider",true,loader);
+            Class<?> api=Class.forName("net.luckperms.api.LuckPerms",true,loader);
+            Class<?> adapter=Class.forName("net.luckperms.api.platform.PlayerAdapter",true,loader);
+            Class<?> meta=Class.forName("net.luckperms.api.cacheddata.CachedMetaData",true,loader);
+            Object luck=provider.getMethod("get").invoke(null);
+            Object playerAdapter=api.getMethod("getPlayerAdapter",Class.class).invoke(luck,Player.class);
+            Object cached=adapter.getMethod("getMetaData",Object.class).invoke(playerAdapter,p);
+            String prefix=chatLiteral(legacyMeta((String)meta.getMethod("getPrefix").invoke(cached)));
+            String suffix=chatLiteral(legacyMeta((String)meta.getMethod("getSuffix").invoke(cached)));
+            if(!prefix.isBlank()&&!display.startsWith(prefix))display=prefix+" "+display;
+            if(!suffix.isBlank()&&!display.endsWith(suffix))display=display+" "+suffix;
+        }catch(ReflectiveOperationException|RuntimeException ex){getLogger().fine("LuckPerms chat metadata unavailable; using display name.");}
+        return display;
+    }
+    private static String legacyMeta(String value){
+        if(value==null)return "";
+        return value.replaceAll("(?i)&#[0-9a-f]{6}","").replaceAll("(?i)&[0-9a-fk-orx]","");
     }
     private void purchaseResult(String id,boolean delivered){try{store.purchaseResult(id,delivered);}catch(Exception ex){getLogger().warning("Unable to persist purchase result");}}
     private void offlineSync(){

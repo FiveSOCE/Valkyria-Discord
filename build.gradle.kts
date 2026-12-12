@@ -8,6 +8,8 @@ val bytecodeJavaVersion = providers.gradleProperty("bytecodeJavaVersion").map(St
 dependencies {
     compileOnly("net.dv8tion:JDA:5.3.2")
     compileOnly("io.papermc.paper:paper-api:${paperApiVersion.get()}")
+    testImplementation("io.papermc.paper:paper-api:${paperApiVersion.get()}")
+    testImplementation("net.dv8tion:JDA:5.3.2")
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
